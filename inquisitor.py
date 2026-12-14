@@ -57,6 +57,9 @@ def main():
     parser.add_argument('--dst-mac', metavar='MAC',
                         help='destination MAC for the unicast checks instead of random ones, '
                              'e.g. the receiver\'s MAC when its NIC drops frames for foreign MACs')
+    parser.add_argument('--ipv6-acl-probes', action='store_true',
+                        help='replace multicast RA with receiver-bound RA, RS and Redirect ACL probes '
+                             'for isolated lab links (requires --dst-mac)')
     parser.add_argument('--grace', type=float, default=0.0, metavar='SECONDS',
                         help='extra time to wait for the receiver\'s copies after all checks have sent, '
                              'for slow receivers or a long out-of-band path (default: none)')
@@ -64,6 +67,8 @@ def main():
                         help='run one check at a time instead of all at once, so the broadcast burst '
                              'cannot drown the other checks\' frames at a slow receiver')
     args = parser.parse_args()
+    if args.ipv6_acl_probes and not args.dst_mac:
+        parser.error('--ipv6-acl-probes requires --dst-mac')
     iface = args.iface
     peer = args.peer
     if args.dst_mac:
@@ -101,7 +106,10 @@ def main():
     lt.start()
 
     try:
-        c = [cls(logger) for cls in checks.checks()]
+        c = [cls(logger) for cls in checks.checks()
+             if not (args.ipv6_acl_probes and cls is checks.icmp6.IPv6RACheck)]
+        if args.ipv6_acl_probes:
+            c.extend(checks.icmp6.acl_probes(args.dst_mac))
         # One round with every check, or one round per check with --sequential.
         rounds = [[check] for check in c] if args.sequential else [c]
         for batch in rounds:

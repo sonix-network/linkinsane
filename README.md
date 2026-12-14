@@ -31,6 +31,12 @@ example), `--grace 3` gives every check that much longer.
 `--sequential` runs one check at a time, so the broadcast check's burst
 cannot drown the frames of the checks that run next at a slow receiver.
 
+For isolated switch ACL gates, `--ipv6-acl-probes` replaces the multicast RA
+check with receiver-bound checks for IPv6 RA, RS and Redirect. It requires
+`--dst-mac` and uses inert diagnostic packets. In an unfiltered baseline, each
+must reach the receiver. With the member ACL applied, all three must be absent
+from the receiver and increment their corresponding drop-rule counters.
+
 Ensure that the peers can communicate out of band and the IP you provide to inquisitor
 can be reached regardless of the IXP platform.
 
