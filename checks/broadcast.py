@@ -1,15 +1,19 @@
 from scapy.all import *
+import threading
 import time
 
 from . import lib
 
 
 class BroadcastCheck(lib.Check):
+    burst_size = 100
 
     def __init__(self, logger):
         self.seen_full_burst = False
-        self.counter = None
+        self.counter = 2 * self.burst_size
         self.logger = logger
+        self.replay_counts = [None, None]
+        self.second_replay = None
 
     def run(self, iface):
         packet = (
@@ -21,15 +25,28 @@ class BroadcastCheck(lib.Check):
             UDP(dport=12345) /
             Raw(load='x' * 1000)
         )
-        sendpfast([packet]*100, iface=iface)
-        st = threading.Thread(target=self.send_second, args=(iface, packet))
-        st.start()
-        self.counter = 200
+        self.replay_burst(0, iface, packet)
+        self.second_replay = threading.Thread(target=self.send_second, args=(iface, packet))
+        self.second_replay.start()
         self.end_time = time.time() + 2.0
+
+    def replay_burst(self, index, iface, packet):
+        try:
+            result = sendpfast([packet] * self.burst_size, iface=iface, parse_results=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.logger.warning("Broadcast replay %d failed: %s", index + 1, exc)
+            return
+
+        if not isinstance(result, dict):
+            return
+        if result.get("failed") == 0 and result.get("truncated") == 0:
+            transmitted = result.get("successful")
+            if type(transmitted) is int and result.get("packets") == transmitted:
+                self.replay_counts[index] = transmitted
 
     def send_second(self, iface, packet):
         time.sleep(1)
-        sendpfast([packet]*100, iface=iface)
+        self.replay_burst(1, iface, packet)
 
     def receive(self, source, pkt):
         if source == 'remote' and UDP in pkt:
@@ -43,9 +60,17 @@ class BroadcastCheck(lib.Check):
         return self.RECEIVE_AGAIN if time.time() < self.end_time else self.RECEIVE_DONE
 
     def result(self):
-        return [
-                ('Broadcast burst should be supressed', lib.FAILED if self.seen_full_burst else lib.PASSED, f'{self.counter} packets dropped'),
-                ]
+        if self.second_replay is not None:
+            self.second_replay.join()
+
+        if self.replay_counts != [self.burst_size, self.burst_size]:
+            status = lib.WARNING
+        else:
+            status = lib.FAILED if self.seen_full_burst else lib.PASSED
+
+        first, second = [str(count) if count is not None else "unverified" for count in self.replay_counts]
+        details = f"TX reports {first}/{self.burst_size}, {second}/{self.burst_size}; receiver missing {max(0, self.counter)}"
+        return [('Broadcast burst should be supressed', status, details)]
 
 
 lib.register_check(BroadcastCheck)
